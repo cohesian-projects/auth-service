@@ -8,7 +8,7 @@ import (
 	"net/http"
 	"strings"
 
-	accessjwt "github.com/cohesian-projects/auth-service/infrastructure/jwt"
+	accessjwt "github.com/cohesian-projects/auth-service/internal/infra/jwt"
 	"github.com/cohesian-projects/auth-service/internal/logic/auth/token"
 )
 

@@ -17,4 +17,4 @@ The runner builds the service, selects loopback ports, and starts isolated insta
 
 The flow functions share HTTP assertions in `lib.sh`. Add one function per scenario under `flows/` and call it from `run.sh` after its prerequisites. Requests live in [`io/`](../io/README.md).
 
-For Google, Apple, and Facebook, `go test ./infrastructure/oauth ./internal/transport/httpapi` covers provider adapters and browser-flow logic with mocks. [Live provider consent](../io/README.md#oauth-requests) uses a configured service and browser.
+For Google, Apple, and Facebook, `go test ./internal/infra/oauth ./internal/transport/httpapi` covers provider adapters and browser-flow logic with mocks. [Live provider consent](../io/README.md#oauth-requests) uses a configured service and browser.

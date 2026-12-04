@@ -6,8 +6,6 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"encoding/json"
-	"github.com/cohesian-projects/auth-service/internal/infra"
-	"github.com/cohesian-projects/auth-service/internal/logic/auth/users"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -16,9 +14,10 @@ import (
 	"testing"
 	"time"
 
-	accessjwt "github.com/cohesian-projects/auth-service/infrastructure/jwt"
-	"github.com/cohesian-projects/auth-service/infrastructure/sqlite"
+	accessjwt "github.com/cohesian-projects/auth-service/internal/infra/jwt"
+	"github.com/cohesian-projects/auth-service/internal/infra/sqlite"
 	"github.com/cohesian-projects/auth-service/internal/logic/auth/iam"
+	"github.com/cohesian-projects/auth-service/internal/logic/auth/users"
 	"github.com/cohesian-projects/auth-service/internal/transport/httpapi"
 )
 
@@ -66,10 +65,10 @@ func setup(t *testing.T) (http.Handler, *mailbox, *sqlite.ProfileProjector) {
 		t.Fatal(err)
 	}
 	sender := &mailbox{}
-	p := infra.ServiceProvider{Name: infra.Google}
-	adapter := httpapi.NewProvider(false, func(_ infra.Flow, state string) string {
+	p := iam.ServiceProvider{Name: iam.Google}
+	adapter := httpapi.NewProvider(false, func(_ iam.Flow, state string) string {
 		return "https://provider.example.test/auth?state=" + state
-	}, func(_ infra.Flow, code string) *string { return &code },
+	}, func(_ iam.Flow, code string) *string { return &code },
 		iam.Registry[string]{Strategy: iam.FederatedRegistry[string]{Provider: p, Store: store, Verifier: fakeProvider{}}},
 		iam.Authentication[string]{Strategy: iam.FederatedAuthentication[string]{Provider: p, Store: store, Verifier: fakeProvider{}}})
 	api := httpapi.API{
@@ -79,7 +78,7 @@ func setup(t *testing.T) (http.Handler, *mailbox, *sqlite.ProfileProjector) {
 		LocalAuthentication: iam.Authentication[iam.LocalInput]{Strategy: iam.LocalAuthentication{Store: store}},
 		Confirmation:        iam.EmailConfirmation{Store: store, Sender: sender, Link: *link},
 		Flows:               iam.Flows{Store: store},
-		Providers:           map[infra.Provider]httpapi.Provider{infra.Google: adapter},
+		Providers:           map[iam.Provider]httpapi.Provider{iam.Google: adapter},
 		Issuer:              accessjwt.Issuer{PrivateKey: key, Issuer: "https://auth.example.test", Audience: "test", TTL: time.Minute},
 		Verifier:            accessjwt.Verifier{KeySet: keys, Issuer: "https://auth.example.test", Audience: "test"},
 		JWKS:                keys.JWKS, SecureCookies: true,
@@ -224,25 +223,25 @@ func TestProtectedProfileReadAndConditionalWrite(t *testing.T) {
 		t.Fatal(err)
 	}
 	w = request(t, handler, "GET", endpoint, nil, headers, http.StatusOK)
-	profile := decode[infra.Profile](t, w)
+	profile := decode[users.Profile](t, w)
 	if profile.UserID != identity.UserID || profile.DisplayName != "" {
 		t.Fatalf("unexpected initial profile: %+v", profile)
 	}
 	request(t, handler, "PATCH", endpoint, body, headers, http.StatusPreconditionRequired)
 	headers["If-Match"] = w.Header().Get("ETag")
-	modified := decode[infra.Profile](t, request(t, handler, "PATCH", endpoint, body, headers, http.StatusOK))
+	modified := decode[users.Profile](t, request(t, handler, "PATCH", endpoint, body, headers, http.StatusOK))
 	if modified.DisplayName != "Lucas" || modified.Version != profile.Version+1 {
 		t.Fatalf("unexpected updated profile: %+v", modified)
 	}
 	request(t, handler, "PATCH", endpoint, map[string]string{"display_name": "Other"}, headers, http.StatusPreconditionFailed)
-	stale := decode[infra.Profile](t, request(t, handler, "GET", endpoint, nil, headers, http.StatusOK))
+	stale := decode[users.Profile](t, request(t, handler, "GET", endpoint, nil, headers, http.StatusOK))
 	if stale.Version != profile.Version {
 		t.Fatalf("expected the read version before projection sync, got %d", stale.Version)
 	}
 	if err := projector.Sync(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	latest := decode[infra.Profile](t, request(t, handler, "GET", endpoint, nil, headers, http.StatusOK))
+	latest := decode[users.Profile](t, request(t, handler, "GET", endpoint, nil, headers, http.StatusOK))
 	if latest.Version != modified.Version || latest.DisplayName != "Lucas" {
 		t.Fatalf("the read projection did not catch up: %+v", latest)
 	}

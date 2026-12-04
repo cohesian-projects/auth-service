@@ -3,7 +3,6 @@ package oauth
 import (
 	"context"
 	"crypto/ecdsa"
-	"github.com/cohesian-projects/auth-service/internal/infra"
 	"net/http"
 	"time"
 
@@ -14,6 +13,8 @@ import (
 )
 
 const appleIssuer = "https://appleid.apple.com"
+
+var _ iam.ProviderVerifier[AppleInput] = Apple{}
 
 type AppleInput struct {
 	Code  string
@@ -43,7 +44,7 @@ func NewApple(clientID, redirect, teamID, keyID string, key *ecdsa.PrivateKey) A
 	}
 }
 
-func (a Apple) AuthorizationURL(flow infra.Flow, state string) string {
+func (a Apple) AuthorizationURL(flow iam.Flow, state string) string {
 	return a.config.AuthCodeURL(state, oauth2.SetAuthURLParam("nonce", flow.Nonce), oauth2.SetAuthURLParam("response_mode", "form_post"))
 }
 

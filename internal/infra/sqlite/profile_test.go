@@ -6,7 +6,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/cohesian-projects/auth-service/internal/infra"
+	"github.com/cohesian-projects/auth-service/internal/logic/auth/iam"
+	"github.com/cohesian-projects/auth-service/internal/logic/auth/users"
 )
 
 func TestProjectionMigratesExistingUsersAndOnlyReadsCommittedVersions(t *testing.T) {
@@ -84,8 +85,8 @@ func TestConcurrentProfileCompareAndSet(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer writer.Close()
-	user := infra.User{ID: "one"}
-	if err := primary.CreateLocal(t.Context(), user, infra.Credential{Email: "local@example.test", PasswordHash: []byte("fixture")}); err != nil {
+	user := iam.User{ID: "one"}
+	if err := primary.CreateLocal(t.Context(), user, iam.Credential{Email: "local@example.test", PasswordHash: []byte("fixture")}); err != nil {
 		t.Fatal(err)
 	}
 	results := make(chan error, 2)
@@ -103,7 +104,7 @@ func TestConcurrentProfileCompareAndSet(t *testing.T) {
 		switch {
 		case err == nil:
 			successes++
-		case errors.Is(err, infra.ErrProfileVersionMismatch):
+		case errors.Is(err, users.ErrProfileVersionMismatch):
 			conflicts++
 		default:
 			t.Fatal(err)

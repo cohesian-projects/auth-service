@@ -5,7 +5,6 @@ import (
 	"crypto/rand"
 	"crypto/subtle"
 	"errors"
-	"github.com/cohesian-projects/auth-service/internal/infra"
 
 	"golang.org/x/crypto/argon2"
 )
@@ -22,7 +21,7 @@ type LocalInput struct {
 	Password string `json:"password"`
 }
 
-type LocalRegistry struct{ Store infra.LocalStore }
+type LocalRegistry struct{ Store LocalStore }
 
 func (l LocalRegistry) Execute(ctx context.Context, input *LocalInput) (Identity, error) {
 	if input == nil || len([]rune(input.Password)) < minPassword || len(input.Password) > maxPasswordBytes {
@@ -35,9 +34,9 @@ func (l LocalRegistry) Execute(ctx context.Context, input *LocalInput) (Identity
 	user := newUser(email)
 	salt := make([]byte, saltSize)
 	rand.Read(salt)
-	credential := infra.Credential{Email: email, PasswordHash: append(salt, derive(input.Password, salt)...)}
+	credential := Credential{Email: email, PasswordHash: append(salt, derive(input.Password, salt)...)}
 	if err := l.Store.CreateLocal(ctx, user, credential); err != nil {
-		if errors.Is(err, infra.ErrCredentialConflict) {
+		if errors.Is(err, ErrCredentialConflict) {
 			return Identity{}, ErrAlreadyRegistered
 		}
 		return Identity{}, err
@@ -45,7 +44,7 @@ func (l LocalRegistry) Execute(ctx context.Context, input *LocalInput) (Identity
 	return Identity{UserID: user.ID}, nil
 }
 
-type LocalAuthentication struct{ Store infra.LocalStore }
+type LocalAuthentication struct{ Store LocalStore }
 
 func (l LocalAuthentication) Execute(ctx context.Context, input *LocalInput) (Identity, error) {
 	if input == nil || len(input.Password) == 0 || len(input.Password) > maxPasswordBytes {

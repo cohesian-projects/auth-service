@@ -2,7 +2,6 @@ package oauth
 
 import (
 	"context"
-	"github.com/cohesian-projects/auth-service/internal/infra"
 	"net/http"
 	"time"
 
@@ -13,6 +12,8 @@ import (
 )
 
 const providerTimeout = 8 * time.Second
+
+var _ iam.ProviderVerifier[GoogleInput] = Google{}
 
 type GoogleInput struct {
 	Code  string
@@ -40,7 +41,7 @@ func NewGoogle(clientID, secret, redirect string) Google {
 	}
 }
 
-func (g Google) AuthorizationURL(flow infra.Flow, state string) string {
+func (g Google) AuthorizationURL(flow iam.Flow, state string) string {
 	return g.config.AuthCodeURL(state, oauth2.SetAuthURLParam("nonce", flow.Nonce), oauth2.S256ChallengeOption(flow.PKCE))
 }
 

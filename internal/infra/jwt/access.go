@@ -17,6 +17,11 @@ import (
 
 const accessType = "at+jwt"
 
+var (
+	_ token.Issuer   = Issuer{}
+	_ token.Verifier = Verifier{}
+)
+
 type JWK = token.JWK
 
 type KeySet struct{ keys map[string]*rsa.PublicKey }

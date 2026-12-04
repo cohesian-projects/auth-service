@@ -78,5 +78,8 @@ func (s SMTP) SendConfirmation(ctx context.Context, email, link string) error {
 	if err != nil {
 		return err
 	}
-	return body.Close()
+	if err := body.Close(); err != nil {
+		return err
+	}
+	return client.Quit()
 }

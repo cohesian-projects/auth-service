@@ -10,9 +10,18 @@ import (
 	"os"
 	"time"
 
-	"github.com/cohesian-projects/auth-service/internal/infra"
+	"github.com/cohesian-projects/auth-service/internal/logic/auth/iam"
+	"github.com/cohesian-projects/auth-service/internal/logic/auth/users"
 	sqlite "modernc.org/sqlite"
 	sqlite3 "modernc.org/sqlite/lib"
+)
+
+var (
+	_ iam.LocalStore        = (*Store)(nil)
+	_ iam.ProviderStore     = (*Store)(nil)
+	_ iam.ConfirmationStore = (*Store)(nil)
+	_ iam.FlowStore         = (*Store)(nil)
+	_ users.ProfileWriter   = (*Store)(nil)
 )
 
 //go:embed schema.sql
@@ -58,7 +67,7 @@ func openWritable(path string) (*sql.DB, error) {
 
 func (s *Store) Close() error { return s.db.Close() }
 
-func (s *Store) CreateLocal(ctx context.Context, user infra.User, credential infra.Credential) error {
+func (s *Store) CreateLocal(ctx context.Context, user iam.User, credential iam.Credential) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -70,7 +79,7 @@ func (s *Store) CreateLocal(ctx context.Context, user infra.User, credential inf
 	_, err = tx.ExecContext(ctx, "INSERT INTO credentials(user_id, email, password_hash) VALUES (?, ?, ?)", user.ID, credential.Email, credential.PasswordHash)
 	var constraint *sqlite.Error
 	if errors.As(err, &constraint) && constraint.Code() == sqlite3.SQLITE_CONSTRAINT_UNIQUE {
-		return infra.ErrCredentialConflict
+		return iam.ErrCredentialConflict
 	}
 	if err != nil {
 		return err
@@ -78,16 +87,16 @@ func (s *Store) CreateLocal(ctx context.Context, user infra.User, credential inf
 	return tx.Commit()
 }
 
-func (s *Store) FindLocal(ctx context.Context, email string) (infra.User, infra.Credential, error) {
-	var user infra.User
-	var credential infra.Credential
+func (s *Store) FindLocal(ctx context.Context, email string) (iam.User, iam.Credential, error) {
+	var user iam.User
+	var credential iam.Credential
 	var confirmed sql.NullInt64
 	err := s.db.QueryRowContext(ctx, `
 		SELECT u.id, u.email, u.email_confirmed_at, c.email, c.password_hash
 		FROM credentials c JOIN users u ON u.id = c.user_id WHERE c.email = ?`, email).
 		Scan(&user.ID, &user.Email, &confirmed, &credential.Email, &credential.PasswordHash)
 	if errors.Is(err, sql.ErrNoRows) {
-		return infra.User{}, infra.Credential{}, nil
+		return iam.User{}, iam.Credential{}, nil
 	}
 	if confirmed.Valid {
 		at := time.Unix(confirmed.Int64, 0).UTC()
@@ -96,7 +105,7 @@ func (s *Store) FindLocal(ctx context.Context, email string) (infra.User, infra.
 	return user, credential, err
 }
 
-func (s *Store) RegisterProvider(ctx context.Context, user infra.User, identity infra.ProviderIdentity) (string, error) {
+func (s *Store) RegisterProvider(ctx context.Context, user iam.User, identity iam.ProviderIdentity) (string, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return "", err
@@ -122,16 +131,16 @@ func (s *Store) RegisterProvider(ctx context.Context, user infra.User, identity 
 	return user.ID, nil
 }
 
-func (s *Store) FindProvider(ctx context.Context, identity infra.ProviderIdentity) (string, error) {
+func (s *Store) FindProvider(ctx context.Context, identity iam.ProviderIdentity) (string, error) {
 	var result string
 	err := s.db.QueryRowContext(ctx, "SELECT user_id FROM provider_identities WHERE provider = ? AND subject = ?", identity.Provider, identity.Subject).Scan(&result)
 	if errors.Is(err, sql.ErrNoRows) {
-		return "", infra.ErrProviderIdentityMissing
+		return "", iam.ErrProviderIdentityMissing
 	}
 	return result, err
 }
 
-func insertUser(ctx context.Context, tx *sql.Tx, user infra.User) error {
+func insertUser(ctx context.Context, tx *sql.Tx, user iam.User) error {
 	_, err := tx.ExecContext(ctx, "INSERT INTO users(id, email) VALUES (?, NULLIF(?, ''))", user.ID, user.Email)
 	return err
 }
@@ -152,12 +161,12 @@ func (s *Store) PrepareConfirmation(ctx context.Context, email string, digest [3
 	return id, err
 }
 
-func (s *Store) DiscardConfirmation(ctx context.Context, code infra.ConfirmationCode) error {
+func (s *Store) DiscardConfirmation(ctx context.Context, code iam.ConfirmationCode) error {
 	_, err := s.db.ExecContext(ctx, "DELETE FROM email_confirmations WHERE user_id = ? AND digest = ?", code.UserID, code.Digest[:])
 	return err
 }
 
-func (s *Store) ConfirmEmail(ctx context.Context, code infra.ConfirmationCode, now time.Time) error {
+func (s *Store) ConfirmEmail(ctx context.Context, code iam.ConfirmationCode, now time.Time) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -172,7 +181,7 @@ func (s *Store) ConfirmEmail(ctx context.Context, code infra.ConfirmationCode, n
 		return err
 	}
 	if count != 1 {
-		return infra.ErrConfirmationExpired
+		return iam.ErrConfirmationExpired
 	}
 	if _, err := tx.ExecContext(ctx, "UPDATE users SET email_confirmed_at = ?, version = version + 1 WHERE id = ?", now.Unix(), code.UserID); err != nil {
 		return err

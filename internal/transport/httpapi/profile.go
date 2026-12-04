@@ -1,17 +1,21 @@
 package httpapi
 
 import (
-	"github.com/cohesian-projects/auth-service/internal/infra"
 	"net/http"
 	"strconv"
 	"strings"
 
-	"github.com/cohesian-projects/auth-service/internal/logic/auth/iam"
+	"github.com/cohesian-projects/auth-service/internal/logic/auth/token"
+	"github.com/cohesian-projects/auth-service/internal/logic/auth/users"
 	"github.com/cohesian-projects/auth-service/pkg/authhttp"
 )
 
 func (a API) getProfile(w http.ResponseWriter, r *http.Request) {
-	claims, _ := authhttp.Claims(r.Context())
+	claims, ok := authhttp.Claims(r.Context())
+	if !ok {
+		writeError(w, token.ErrInvalid)
+		return
+	}
 	profile, err := a.ProfileQuery.Execute(r.Context(), claims.Subject)
 	if err != nil {
 		writeError(w, err)
@@ -27,7 +31,7 @@ func (a API) patchProfile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if len(tags) != 1 {
-		writeError(w, iam.ErrInvalidInput)
+		writeError(w, users.ErrInvalidInput)
 		return
 	}
 	version, err := parseProfileVersion(tags[0])
@@ -43,10 +47,14 @@ func (a API) patchProfile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if input.DisplayName == nil {
-		writeError(w, iam.ErrInvalidInput)
+		writeError(w, users.ErrInvalidInput)
 		return
 	}
-	claims, _ := authhttp.Claims(r.Context())
+	claims, ok := authhttp.Claims(r.Context())
+	if !ok {
+		writeError(w, token.ErrInvalid)
+		return
+	}
 	profile, err := a.UpdateProfile.Execute(r.Context(), claims.Subject, version, *input.DisplayName)
 	if err != nil {
 		writeError(w, err)
@@ -55,7 +63,7 @@ func (a API) patchProfile(w http.ResponseWriter, r *http.Request) {
 	writeProfile(w, profile)
 }
 
-func writeProfile(w http.ResponseWriter, profile infra.Profile) {
+func writeProfile(w http.ResponseWriter, profile users.Profile) {
 	w.Header().Set("ETag", profileETag(profile.Version))
 	writeJSON(w, http.StatusOK, profile)
 }
@@ -68,11 +76,11 @@ func parseProfileVersion(tag string) (int64, error) {
 	tag = strings.TrimSpace(tag)
 	raw, ok := strings.CutPrefix(tag, `"profile-v`)
 	if !ok || !strings.HasSuffix(raw, `"`) {
-		return 0, iam.ErrInvalidInput
+		return 0, users.ErrInvalidInput
 	}
 	version, err := strconv.ParseInt(strings.TrimSuffix(raw, `"`), 10, 64)
 	if err != nil || version < 1 || tag != profileETag(version) {
-		return 0, iam.ErrInvalidInput
+		return 0, users.ErrInvalidInput
 	}
 	return version, nil
 }

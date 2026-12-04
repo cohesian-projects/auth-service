@@ -12,8 +12,10 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/cohesian-projects/auth-service/internal/infra"
+	"github.com/cohesian-projects/auth-service/internal/logic/auth/users"
 )
+
+var _ users.ProfileReader = (*ProfileReader)(nil)
 
 const profileBatchSize = 128
 
@@ -62,14 +64,14 @@ func migrate(ctx context.Context, db *sql.DB) error {
 	return tx.Commit()
 }
 
-func (s *Store) CompareAndSetDisplayName(ctx context.Context, id string, version int64, displayName string) (infra.Profile, error) {
+func (s *Store) CompareAndSetDisplayName(ctx context.Context, id string, version int64, displayName string) (users.Profile, error) {
 	row := s.db.QueryRowContext(ctx, `
 		UPDATE users SET display_name = ?, version = version + 1
 		WHERE id = ? AND version = ?
 		RETURNING id, email, email_confirmed_at, display_name, version`, displayName, id, version)
 	profile, err := scanProfile(row)
 	if errors.Is(err, sql.ErrNoRows) {
-		return infra.Profile{}, infra.ErrProfileVersionMismatch
+		return users.Profile{}, users.ErrProfileVersionMismatch
 	}
 	return profile, err
 }
@@ -101,23 +103,23 @@ func openReadOnly(path string) (*sql.DB, error) {
 
 func (r *ProfileReader) Close() error { return r.db.Close() }
 
-func (r *ProfileReader) FindProfile(ctx context.Context, id string) (infra.Profile, error) {
+func (r *ProfileReader) FindProfile(ctx context.Context, id string) (users.Profile, error) {
 	row := r.db.QueryRowContext(ctx, `
 		SELECT id, email, email_confirmed_at, display_name, version
 		FROM user_profiles WHERE id = ?`, id)
 	profile, err := scanProfile(row)
 	if errors.Is(err, sql.ErrNoRows) {
-		return infra.Profile{}, infra.ErrProfileMissing
+		return users.Profile{}, users.ErrUserNotFound
 	}
 	return profile, err
 }
 
-func scanProfile(row *sql.Row) (infra.Profile, error) {
-	var profile infra.Profile
+func scanProfile(row *sql.Row) (users.Profile, error) {
+	var profile users.Profile
 	var email sql.NullString
 	var confirmed sql.NullInt64
 	if err := row.Scan(&profile.UserID, &email, &confirmed, &profile.DisplayName, &profile.Version); err != nil {
-		return infra.Profile{}, err
+		return users.Profile{}, err
 	}
 	profile.Email = email.String
 	if confirmed.Valid {

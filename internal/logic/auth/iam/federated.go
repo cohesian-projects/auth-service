@@ -3,7 +3,6 @@ package iam
 import (
 	"context"
 	"errors"
-	"github.com/cohesian-projects/auth-service/internal/infra"
 )
 
 // ProviderAccount comes from a provider adapter after its authorization response is verified.
@@ -17,9 +16,9 @@ type ProviderVerifier[T any] interface {
 }
 
 type FederatedRegistry[T any] struct {
-	Provider infra.ServiceProvider
+	Provider ServiceProvider
 	Verifier ProviderVerifier[T]
-	Store    infra.ProviderStore
+	Store    ProviderStore
 }
 
 func (f FederatedRegistry[T]) Execute(ctx context.Context, input *T) (Identity, error) {
@@ -28,14 +27,14 @@ func (f FederatedRegistry[T]) Execute(ctx context.Context, input *T) (Identity, 
 		return Identity{}, err
 	}
 	email, _ := ParseEmail(account.VerifiedEmail)
-	id, err := f.Store.RegisterProvider(ctx, newUser(email), infra.ProviderIdentity{Provider: f.Provider.Name, Subject: account.Subject})
+	id, err := f.Store.RegisterProvider(ctx, newUser(email), ProviderIdentity{Provider: f.Provider.Name, Subject: account.Subject})
 	return Identity{UserID: id}, err
 }
 
 type FederatedAuthentication[T any] struct {
-	Provider infra.ServiceProvider
+	Provider ServiceProvider
 	Verifier ProviderVerifier[T]
-	Store    infra.ProviderStore
+	Store    ProviderStore
 }
 
 func (f FederatedAuthentication[T]) Execute(ctx context.Context, input *T) (Identity, error) {
@@ -43,8 +42,8 @@ func (f FederatedAuthentication[T]) Execute(ctx context.Context, input *T) (Iden
 	if err != nil {
 		return Identity{}, err
 	}
-	id, err := f.Store.FindProvider(ctx, infra.ProviderIdentity{Provider: f.Provider.Name, Subject: account.Subject})
-	if errors.Is(err, infra.ErrProviderIdentityMissing) {
+	id, err := f.Store.FindProvider(ctx, ProviderIdentity{Provider: f.Provider.Name, Subject: account.Subject})
+	if errors.Is(err, ErrProviderIdentityMissing) {
 		return Identity{}, ErrInvalidCredentials
 	}
 	return Identity{UserID: id}, err

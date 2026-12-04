@@ -6,31 +6,31 @@ import (
 	"errors"
 	"time"
 
-	"github.com/cohesian-projects/auth-service/internal/infra"
+	"github.com/cohesian-projects/auth-service/internal/logic/auth"
 )
 
 const FlowLifetime = 10 * time.Minute
 
-type Flows struct{ Store infra.FlowStore }
+type Flows struct{ Store FlowStore }
 
-func (f Flows) Start(ctx context.Context, provider infra.Provider, operation infra.Operation) (infra.Flow, string, string, error) {
-	if operation != infra.Register && operation != infra.Authenticate {
-		return infra.Flow{}, "", "", ErrInvalidInput
+func (f Flows) Start(ctx context.Context, provider Provider, operation Operation) (Flow, string, string, error) {
+	if operation != Register && operation != Authenticate {
+		return Flow{}, "", "", ErrInvalidInput
 	}
-	state, browser := RandomCode(32), RandomCode(32)
-	flow := infra.Flow{Provider: provider, Operation: operation, Nonce: RandomCode(32), PKCE: RandomCode(32)}
+	state, browser := auth.RandomCode(32), auth.RandomCode(32)
+	flow := Flow{Provider: provider, Operation: operation, Nonce: auth.RandomCode(32), PKCE: auth.RandomCode(32)}
 	now := time.Now()
 	err := f.Store.SaveFlow(ctx, flow, digest(state), digest(browser), now, now.Add(FlowLifetime))
 	return flow, state, browser, err
 }
 
-func (f Flows) Finish(ctx context.Context, provider infra.Provider, state, browser string) (infra.Flow, error) {
+func (f Flows) Finish(ctx context.Context, provider Provider, state, browser string) (Flow, error) {
 	if len(state) != 43 || len(browser) != 43 {
-		return infra.Flow{}, ErrInvalidCredentials
+		return Flow{}, ErrInvalidCredentials
 	}
 	flow, err := f.Store.ConsumeFlow(ctx, provider, digest(state), digest(browser), time.Now())
-	if errors.Is(err, infra.ErrFlowUnavailable) {
-		return infra.Flow{}, ErrInvalidCredentials
+	if errors.Is(err, ErrFlowUnavailable) {
+		return Flow{}, ErrInvalidCredentials
 	}
 	return flow, err
 }

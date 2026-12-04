@@ -1,13 +1,13 @@
+// Package iam implements local and federated identity registration, authentication,
+// email confirmation, and browser OAuth flow state.
 package iam
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/base64"
-	"github.com/cohesian-projects/auth-service/internal/infra"
 	"net/mail"
 	"strings"
 
+	"github.com/cohesian-projects/auth-service/internal/logic/auth"
 	"github.com/cohesian-tools/typy/errlay"
 )
 
@@ -64,22 +64,13 @@ func ParseEmail(raw string) (string, error) {
 }
 
 func ParseUserID(id string) (string, error) {
-	value, err := base64.RawURLEncoding.Strict().DecodeString(id)
-	if err != nil || len(value) != 16 {
+	parsed, err := auth.ParseUserID(id)
+	if err != nil {
 		return "", ErrInvalidInput
 	}
-	if base64.RawURLEncoding.EncodeToString(value) != id {
-		return "", ErrInvalidInput
-	}
-	return id, nil
+	return parsed, nil
 }
 
-func newUser(email string) infra.User {
-	return infra.User{ID: RandomCode(16), Email: email}
-}
-
-func RandomCode(size int) string {
-	bytes := make([]byte, size)
-	rand.Read(bytes)
-	return base64.RawURLEncoding.EncodeToString(bytes)
+func newUser(email string) User {
+	return User{ID: auth.NewUserID(), Email: email}
 }

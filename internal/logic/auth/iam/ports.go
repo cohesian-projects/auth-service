@@ -1,5 +1,4 @@
-// Package infra defines the data models and persistence ports used by Auth.
-package infra
+package iam
 
 import (
 	"context"

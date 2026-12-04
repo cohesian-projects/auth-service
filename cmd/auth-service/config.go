@@ -13,8 +13,8 @@ import (
 	"strings"
 	"time"
 
-	accessjwt "github.com/cohesian-projects/auth-service/infrastructure/jwt"
-	"github.com/cohesian-projects/auth-service/infrastructure/mail"
+	accessjwt "github.com/cohesian-projects/auth-service/internal/infra/jwt"
+	"github.com/cohesian-projects/auth-service/internal/infra/mail"
 	"github.com/cohesian-projects/auth-service/internal/logic/auth/iam"
 	"github.com/golang-jwt/jwt/v5"
 )

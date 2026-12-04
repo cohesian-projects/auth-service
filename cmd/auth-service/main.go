@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/cohesian-projects/auth-service/internal/logic/auth/users"
 	"log/slog"
 	"net/http"
 	"os"
@@ -12,9 +11,10 @@ import (
 	"syscall"
 	"time"
 
-	accessjwt "github.com/cohesian-projects/auth-service/infrastructure/jwt"
-	"github.com/cohesian-projects/auth-service/infrastructure/sqlite"
+	accessjwt "github.com/cohesian-projects/auth-service/internal/infra/jwt"
+	"github.com/cohesian-projects/auth-service/internal/infra/sqlite"
 	"github.com/cohesian-projects/auth-service/internal/logic/auth/iam"
+	"github.com/cohesian-projects/auth-service/internal/logic/auth/users"
 	"github.com/cohesian-projects/auth-service/internal/transport/httpapi"
 )
 

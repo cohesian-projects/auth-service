@@ -3,7 +3,6 @@ package oauth
 import (
 	"context"
 	"encoding/json"
-	"github.com/cohesian-projects/auth-service/internal/infra"
 	"io"
 	"net/http"
 	"net/url"
@@ -12,6 +11,8 @@ import (
 	"github.com/cohesian-projects/auth-service/internal/logic/auth/iam"
 	"golang.org/x/oauth2"
 )
+
+var _ iam.ProviderVerifier[FacebookInput] = Facebook{}
 
 type FacebookInput struct{ Code string }
 
@@ -33,7 +34,7 @@ func NewFacebook(appID, secret, redirect, version string) Facebook {
 	}
 }
 
-func (f Facebook) AuthorizationURL(_ infra.Flow, state string) string {
+func (f Facebook) AuthorizationURL(_ iam.Flow, state string) string {
 	return f.config.AuthCodeURL(state)
 }
 
