@@ -1,0 +1,338 @@
+package httpapi
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"html/template"
+	"io"
+	"log/slog"
+	"mime"
+	"net/http"
+	"strings"
+	"time"
+
+	accessjwt "github.com/cohesian-projects/auth-service/infra/jwt"
+	"github.com/cohesian-projects/auth-service/infra/oauth"
+	"github.com/cohesian-projects/auth-service/module/iam"
+	"github.com/cohesian-projects/auth-service/module/token"
+	"github.com/cohesian-tools/typy/errlay"
+)
+
+type Provider struct {
+	AuthorizationURL func(oauth.Flow, string) string
+	Execute          func(context.Context, oauth.Flow, string) (iam.Identity, error)
+	FormPost         bool
+}
+
+func NewProvider[T any](formPost bool, authURL func(oauth.Flow, string) string, input func(oauth.Flow, string) *T,
+	registry, authentication iam.IAM[T]) Provider {
+	return Provider{
+		AuthorizationURL: authURL,
+		FormPost:         formPost,
+		Execute: func(ctx context.Context, flow oauth.Flow, code string) (iam.Identity, error) {
+			if flow.Operation == oauth.Register {
+				return registry.Execute(ctx, input(flow, code))
+			}
+			return authentication.Execute(ctx, input(flow, code))
+		},
+	}
+}
+
+type API struct {
+	LocalRegistry       iam.IAM[iam.LocalInput]
+	LocalAuthentication iam.IAM[iam.LocalInput]
+	Confirmation        iam.EmailConfirmation
+	Flows               oauth.Flows
+	Providers           map[iam.Provider]Provider
+	Issuer              token.Issuer
+	Verifier            token.Verifier
+	JWKS                func() []accessjwt.JWK
+	SecureCookies       bool
+}
+
+func (a API) Handler() http.Handler {
+	mux := http.NewServeMux()
+	limit := newLimiter()
+	passwordWorkers := make(chan struct{}, 4)
+	mux.HandleFunc("POST /v1/iam/local/register", limit.wrap(withCapacity(passwordWorkers, a.localRegister)))
+	mux.HandleFunc("POST /v1/iam/local/authenticate", limit.wrap(withCapacity(passwordWorkers, a.localAuthenticate)))
+	mux.HandleFunc("POST /v1/iam/email/confirmation", limit.wrap(a.requestEmail))
+	mux.HandleFunc("GET /v1/iam/email/confirm", a.confirmationPage)
+	mux.HandleFunc("POST /v1/iam/email/confirm", limit.wrap(a.confirmEmail))
+	mux.HandleFunc("GET /v1/iam/{provider}/{operation}/start", limit.wrap(a.startProvider))
+	mux.HandleFunc("GET /v1/iam/{provider}/callback", limit.wrap(a.finishProvider))
+	mux.HandleFunc("POST /v1/iam/{provider}/callback", limit.wrap(a.finishProvider))
+	mux.HandleFunc("GET /v1/token/verify", a.verifyToken)
+	mux.HandleFunc("GET /.well-known/jwks.json", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Cache-Control", "public, max-age=60")
+		writeJSON(w, http.StatusOK, map[string][]accessjwt.JWK{"keys": a.JWKS()})
+	})
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		mux.ServeHTTP(w, r)
+	})
+}
+
+func (a API) localRegister(w http.ResponseWriter, r *http.Request) {
+	var input iam.LocalInput
+	if err := readJSON(w, r, &input); err != nil {
+		writeError(w, err)
+		return
+	}
+	id, err := a.LocalRegistry.Execute(r.Context(), &input)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, id)
+}
+
+func (a API) localAuthenticate(w http.ResponseWriter, r *http.Request) {
+	var input iam.LocalInput
+	if err := readJSON(w, r, &input); err != nil {
+		writeError(w, err)
+		return
+	}
+	id, err := a.LocalAuthentication.Execute(r.Context(), &input)
+	a.issue(w, r, id, err)
+}
+
+func (a API) requestEmail(w http.ResponseWriter, r *http.Request) {
+	var input struct {
+		Email string `json:"email"`
+	}
+	if err := readJSON(w, r, &input); err != nil {
+		writeError(w, err)
+		return
+	}
+	email, err := iam.ParseEmail(input.Email)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	// Keep the public response independent of the account or mail outcome.
+	if err := a.Confirmation.Request(r.Context(), email); err != nil {
+		slog.Warn("email confirmation delivery failed")
+	}
+	w.WriteHeader(http.StatusAccepted)
+}
+
+var confirmPage = template.Must(template.New("confirm").Parse(`<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Confirm your email</title><main><h1>Confirm your email</h1>
+<form method="post" action="/v1/iam/email/confirm">
+<input type="hidden" name="user_id" value="{{.UserID}}">
+<input type="hidden" name="code" value="{{.Code}}">
+<button>Confirm email</button></form></main></html>`))
+
+type confirmationInput struct {
+	UserID string `json:"user_id"`
+	Code   string `json:"code"`
+}
+
+func (a API) confirmationPage(w http.ResponseWriter, r *http.Request) {
+	input := confirmationInput{r.URL.Query().Get("user_id"), r.URL.Query().Get("code")}
+	if _, err := iam.ParseUserID(input.UserID); err != nil || len(input.Code) != 43 {
+		writeError(w, iam.ErrInvalidConfirmation)
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
+	_ = confirmPage.Execute(w, input)
+}
+
+func (a API) confirmEmail(w http.ResponseWriter, r *http.Request) {
+	var input confirmationInput
+	contentType, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if contentType == "application/x-www-form-urlencoded" {
+		r.Body = http.MaxBytesReader(w, r.Body, 4096)
+		if err := r.ParseForm(); err != nil {
+			writeError(w, iam.ErrInvalidInput)
+			return
+		}
+		input = confirmationInput{r.PostForm.Get("user_id"), r.PostForm.Get("code")}
+	} else if err := readJSON(w, r, &input); err != nil {
+		writeError(w, err)
+		return
+	}
+	if err := a.Confirmation.Confirm(r.Context(), input.UserID, input.Code); err != nil {
+		writeError(w, err)
+		return
+	}
+	if contentType == "application/x-www-form-urlencoded" {
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		_, _ = io.WriteString(w, "Email confirmed. You can sign in now.")
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (a API) startProvider(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	name := iam.Provider(r.PathValue("provider"))
+	provider, ok := a.Providers[name]
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
+	flow, state, browser, err := a.Flows.Start(r.Context(), name, oauth.Operation(r.PathValue("operation")))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	http.SetCookie(w, a.flowCookie(name, provider, browser, int(oauth.FlowLifetime/time.Second)))
+	http.Redirect(w, r, provider.AuthorizationURL(flow, state), http.StatusSeeOther)
+}
+
+func (a API) finishProvider(w http.ResponseWriter, r *http.Request) {
+	name := iam.Provider(r.PathValue("provider"))
+	provider, ok := a.Providers[name]
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
+	method := http.MethodGet
+	values := r.URL.Query()
+	if provider.FormPost {
+		method = http.MethodPost
+	}
+	if r.Method != method {
+		w.Header().Set("Allow", method)
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	if provider.FormPost {
+		r.Body = http.MaxBytesReader(w, r.Body, 16<<10)
+		if err := r.ParseForm(); err != nil {
+			writeError(w, iam.ErrInvalidInput)
+			return
+		}
+		values = r.PostForm
+	}
+	cookie := a.flowCookie(name, provider, "", -1)
+	browser, err := r.Cookie(cookie.Name)
+	if err != nil {
+		writeError(w, iam.ErrInvalidCredentials)
+		return
+	}
+	flow, err := a.Flows.Finish(r.Context(), name, values.Get("state"), browser.Value)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	http.SetCookie(w, cookie)
+	code := values.Get("code")
+	if values.Get("error") != "" || code == "" || len(code) > 4096 {
+		writeError(w, iam.ErrInvalidCredentials)
+		return
+	}
+	id, err := provider.Execute(r.Context(), flow, code)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	if flow.Operation == oauth.Register {
+		writeJSON(w, http.StatusOK, id)
+		return
+	}
+	a.issue(w, r, id, nil)
+}
+
+func (a API) flowCookie(name iam.Provider, provider Provider, value string, age int) *http.Cookie {
+	cookie := &http.Cookie{
+		Name: "oauth_" + string(name), Value: value, Path: "/v1/iam/" + string(name) + "/callback",
+		HttpOnly: true, Secure: a.SecureCookies, SameSite: http.SameSiteLaxMode, MaxAge: age,
+	}
+	if provider.FormPost {
+		cookie.Secure = true
+		cookie.SameSite = http.SameSiteNoneMode
+	}
+	return cookie
+}
+
+func (a API) issue(w http.ResponseWriter, r *http.Request, id iam.Identity, err error) {
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	value, err := a.Issuer.Execute(r.Context(), token.Claims{Subject: id.UserID})
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"access_token": value, "token_type": "Bearer"})
+}
+
+func (a API) verifyToken(w http.ResponseWriter, r *http.Request) {
+	parts := strings.Fields(r.Header.Get("Authorization"))
+	if len(parts) != 2 || !strings.EqualFold(parts[0], "Bearer") {
+		writeError(w, token.ErrInvalid)
+		return
+	}
+	claims, err := a.Verifier.Execute(r.Context(), parts[1])
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"sub": claims.Subject, "iss": claims.Issuer, "aud": claims.Audience,
+		"iat": claims.IssuedAt.Unix(), "exp": claims.ExpiresAt.Unix(),
+	})
+}
+
+func readJSON(w http.ResponseWriter, r *http.Request, output any) error {
+	contentType, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if contentType != "application/json" {
+		return iam.ErrInvalidInput
+	}
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<10))
+	decoder.DisallowUnknownFields()
+	var raw json.RawMessage
+	if decoder.Decode(output) != nil || decoder.Decode(&raw) != io.EOF {
+		return iam.ErrInvalidInput
+	}
+	return nil
+}
+
+func writeJSON(w http.ResponseWriter, status int, value any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(value)
+}
+
+type errorResponse struct {
+	status int
+	code   string
+}
+
+var iamErrors = map[uint8]errorResponse{
+	iam.CodeInvalidInput:        {http.StatusBadRequest, "invalid_input"},
+	iam.CodeAlreadyRegistered:   {http.StatusConflict, "already_registered"},
+	iam.CodeInvalidCredentials:  {http.StatusUnauthorized, "invalid_credentials"},
+	iam.CodeEmailUnconfirmed:    {http.StatusForbidden, "email_unconfirmed"},
+	iam.CodeInvalidConfirmation: {http.StatusBadRequest, "invalid_confirmation"},
+	iam.CodeProviderUnavailable: {http.StatusBadGateway, "provider_unavailable"},
+}
+
+func writeError(w http.ResponseWriter, err error) {
+	var response errorResponse
+	var detail *errlay.Error
+	switch {
+	case errors.As(err, &detail) && detail.Layer() == iam.ErrorLayer:
+		response = iamErrors[detail.Code()]
+	case errors.Is(err, token.ErrInvalid):
+		w.Header().Set("WWW-Authenticate", "Bearer")
+		response = errorResponse{http.StatusUnauthorized, "invalid_token"}
+	}
+	if response.status == 0 {
+		slog.Error("auth request failed")
+		response = errorResponse{http.StatusInternalServerError, "internal_error"}
+	}
+	writeJSON(w, response.status, map[string]string{"error": response.code})
+}

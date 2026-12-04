@@ -1,0 +1,26 @@
+// Package token issues and verifies service access tokens independently of IAM.
+package token
+
+import (
+	"context"
+	"errors"
+	"time"
+)
+
+var ErrInvalid = errors.New("invalid access token")
+
+type Claims struct {
+	Subject   string
+	Issuer    string
+	Audience  string
+	IssuedAt  time.Time
+	ExpiresAt time.Time
+}
+
+type Issuer interface {
+	Execute(context.Context, Claims) (string, error)
+}
+
+type Verifier interface {
+	Execute(context.Context, string) (Claims, error)
+}

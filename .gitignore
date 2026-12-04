@@ -1,0 +1,6 @@
+.env
+*.pem
+*.p8
+*.db
+*.db-*
+/auth-service
