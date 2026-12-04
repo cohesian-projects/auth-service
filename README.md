@@ -142,3 +142,7 @@ Run the HTTP listener behind an HTTPS reverse proxy outside development mode. Ke
 To rotate keys, first publish the next public key through `AUTH_VERIFY_KEYS_DIR`. After the JWKS cache can refresh, switch the signing key and keep the previous public key in the directory until tokens it signed expire.
 
 Run `go test ./...` to verify local email confirmation, provider exchanges with mocked responses, JWT verification and key rotation, profile projection, and concurrent writes.
+
+## License
+
+The reference implementation is available under the [MIT License](LICENSE).
