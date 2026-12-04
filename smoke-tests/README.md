@@ -1,6 +1,6 @@
 # Smoke tests
 
-Run from the repository root with Go 1.25+, Bash, curl, jq, OpenSSL, and Python 3.8+.
+Run from the repository root with Go 1.26.11+, Bash, curl, jq, OpenSSL, and Python 3.8+.
 
 ```sh
 ./smoke-tests/run.sh               # All local HTTP flows

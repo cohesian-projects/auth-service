@@ -1,6 +1,6 @@
 # Auth Service
 
-A Go service for registration, authentication, email confirmation, and JWTs. It owns stable user IDs that any application can use.
+The runnable reference implementation for *Bookly Up · Second Edition · Auth*. It issues stable user IDs through local or federated sign-in and keeps profile reads separate from authoritative writes.
 
 ## Design
 
@@ -12,7 +12,7 @@ A Go service for registration, authentication, email confirmation, and JWTs. It 
 
 ## Run locally
 
-Requires Go 1.25 or later and OpenSSL.
+Requires Go 1.26.11 or later and OpenSSL.
 
 ```sh
 umask 077
