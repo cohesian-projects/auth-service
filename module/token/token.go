@@ -7,7 +7,10 @@ import (
 	"time"
 )
 
-var ErrInvalid = errors.New("invalid access token")
+var (
+	ErrInvalid         = errors.New("invalid access token")
+	ErrKeysUnavailable = errors.New("verification keys unavailable")
+)
 
 type Claims struct {
 	Subject   string

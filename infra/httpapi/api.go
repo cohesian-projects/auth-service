@@ -9,13 +9,13 @@ import (
 	"log/slog"
 	"mime"
 	"net/http"
-	"strings"
 	"time"
 
 	accessjwt "github.com/cohesian-projects/auth-service/infra/jwt"
 	"github.com/cohesian-projects/auth-service/infra/oauth"
 	"github.com/cohesian-projects/auth-service/module/iam"
 	"github.com/cohesian-projects/auth-service/module/token"
+	"github.com/cohesian-projects/auth-service/pkg/authhttp"
 	"github.com/cohesian-tools/typy/errlay"
 )
 
@@ -40,6 +40,8 @@ func NewProvider[T any](formPost bool, authURL func(oauth.Flow, string) string, 
 }
 
 type API struct {
+	ProfileQuery        iam.ProfileQuery
+	UpdateProfile       iam.ChangeDisplayName
 	LocalRegistry       iam.IAM[iam.LocalInput]
 	LocalAuthentication iam.IAM[iam.LocalInput]
 	Confirmation        iam.EmailConfirmation
@@ -53,6 +55,25 @@ type API struct {
 
 func (a API) Handler() http.Handler {
 	mux := http.NewServeMux()
+	a.publicRoutes(mux)
+	require := authhttp.Require(a.Verifier)
+	a.protectedReadRoutes(mux, require)
+	mux.Handle("PATCH /v1/users/me", require(http.HandlerFunc(a.patchProfile)))
+	return responseHeaders(mux)
+}
+
+func (a API) ReadHandler() http.Handler {
+	mux := http.NewServeMux()
+	a.protectedReadRoutes(mux, authhttp.Require(a.Verifier))
+	return responseHeaders(mux)
+}
+
+func (a API) protectedReadRoutes(mux *http.ServeMux, require func(http.Handler) http.Handler) {
+	mux.Handle("GET /v1/token/verify", require(http.HandlerFunc(a.verifyToken)))
+	mux.Handle("GET /v1/users/me", require(http.HandlerFunc(a.getProfile)))
+}
+
+func (a API) publicRoutes(mux *http.ServeMux) {
 	limit := newLimiter()
 	passwordWorkers := make(chan struct{}, 4)
 	mux.HandleFunc("POST /v1/iam/local/register", limit.wrap(withCapacity(passwordWorkers, a.localRegister)))
@@ -63,11 +84,13 @@ func (a API) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/iam/{provider}/{operation}/start", limit.wrap(a.startProvider))
 	mux.HandleFunc("GET /v1/iam/{provider}/callback", limit.wrap(a.finishProvider))
 	mux.HandleFunc("POST /v1/iam/{provider}/callback", limit.wrap(a.finishProvider))
-	mux.HandleFunc("GET /v1/token/verify", a.verifyToken)
 	mux.HandleFunc("GET /.well-known/jwks.json", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Cache-Control", "public, max-age=60")
 		writeJSON(w, http.StatusOK, map[string][]accessjwt.JWK{"keys": a.JWKS()})
 	})
+}
+
+func responseHeaders(mux *http.ServeMux) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("Referrer-Policy", "no-referrer")
@@ -270,16 +293,7 @@ func (a API) issue(w http.ResponseWriter, r *http.Request, id iam.Identity, err 
 }
 
 func (a API) verifyToken(w http.ResponseWriter, r *http.Request) {
-	parts := strings.Fields(r.Header.Get("Authorization"))
-	if len(parts) != 2 || !strings.EqualFold(parts[0], "Bearer") {
-		writeError(w, token.ErrInvalid)
-		return
-	}
-	claims, err := a.Verifier.Execute(r.Context(), parts[1])
-	if err != nil {
-		writeError(w, err)
-		return
-	}
+	claims, _ := authhttp.Claims(r.Context())
 	writeJSON(w, http.StatusOK, map[string]any{
 		"sub": claims.Subject, "iss": claims.Issuer, "aud": claims.Audience,
 		"iat": claims.IssuedAt.Unix(), "exp": claims.ExpiresAt.Unix(),
@@ -312,12 +326,14 @@ type errorResponse struct {
 }
 
 var iamErrors = map[uint8]errorResponse{
-	iam.CodeInvalidInput:        {http.StatusBadRequest, "invalid_input"},
-	iam.CodeAlreadyRegistered:   {http.StatusConflict, "already_registered"},
-	iam.CodeInvalidCredentials:  {http.StatusUnauthorized, "invalid_credentials"},
-	iam.CodeEmailUnconfirmed:    {http.StatusForbidden, "email_unconfirmed"},
-	iam.CodeInvalidConfirmation: {http.StatusBadRequest, "invalid_confirmation"},
-	iam.CodeProviderUnavailable: {http.StatusBadGateway, "provider_unavailable"},
+	iam.CodeUserNotFound:           {http.StatusNotFound, "user_not_found"},
+	iam.CodeProfileVersionMismatch: {http.StatusPreconditionFailed, "profile_version_mismatch"},
+	iam.CodeInvalidInput:           {http.StatusBadRequest, "invalid_input"},
+	iam.CodeAlreadyRegistered:      {http.StatusConflict, "already_registered"},
+	iam.CodeInvalidCredentials:     {http.StatusUnauthorized, "invalid_credentials"},
+	iam.CodeEmailUnconfirmed:       {http.StatusForbidden, "email_unconfirmed"},
+	iam.CodeInvalidConfirmation:    {http.StatusBadRequest, "invalid_confirmation"},
+	iam.CodeProviderUnavailable:    {http.StatusBadGateway, "provider_unavailable"},
 }
 
 func writeError(w http.ResponseWriter, err error) {

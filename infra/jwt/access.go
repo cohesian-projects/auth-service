@@ -82,6 +82,7 @@ func (i Issuer) Execute(ctx context.Context, claims token.Claims) (string, error
 
 type Verifier struct {
 	KeySet   KeySet
+	remote   *remoteKeys
 	Issuer   string
 	Audience string
 }
@@ -96,13 +97,21 @@ func (v Verifier) Execute(ctx context.Context, raw string) (token.Claims, error)
 	var claims jwt.RegisteredClaims
 	_, err := jwt.ParseWithClaims(raw, &claims, func(candidate *jwt.Token) (any, error) {
 		id, _ := candidate.Header["kid"].(string)
-		key := v.KeySet.keys[id]
-		if candidate.Header["typ"] != accessType || key == nil {
+		if candidate.Header["typ"] != accessType || !validKeyID(id) {
 			return nil, token.ErrInvalid
 		}
-		return key, nil
+		if v.remote != nil {
+			return v.remote.publicKey(ctx, id)
+		}
+		if key := v.KeySet.keys[id]; key != nil {
+			return key, nil
+		}
+		return nil, token.ErrInvalid
 	}, jwt.WithValidMethods([]string{"RS256"}), jwt.WithIssuer(v.Issuer),
 		jwt.WithAudience(v.Audience), jwt.WithExpirationRequired(), jwt.WithIssuedAt(), jwt.WithStrictDecoding())
+	if errors.Is(err, token.ErrKeysUnavailable) {
+		return token.Claims{}, token.ErrKeysUnavailable
+	}
 	if err != nil || claims.Subject == "" || claims.IssuedAt == nil || !claims.ExpiresAt.After(claims.IssuedAt.Time) {
 		return token.Claims{}, token.ErrInvalid
 	}

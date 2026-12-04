@@ -34,13 +34,24 @@ func (fakeProvider) Verify(_ context.Context, code *string) (iam.ProviderAccount
 	return iam.ProviderAccount{Subject: *code, VerifiedEmail: "person@example.com"}, nil
 }
 
-func setup(t *testing.T) (http.Handler, *mailbox, *sqlite.Store) {
+func setup(t *testing.T) (http.Handler, *mailbox, *sqlite.ProfileProjector) {
 	t.Helper()
 	store, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "users.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { store.Close() })
+	readPath := filepath.Join(t.TempDir(), "read.db")
+	projector, err := store.OpenProfileProjector(t.Context(), readPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { projector.Close() })
+	reader, err := sqlite.OpenProfileReader(t.Context(), readPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { reader.Close() })
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
 		t.Fatal(err)
@@ -61,6 +72,8 @@ func setup(t *testing.T) (http.Handler, *mailbox, *sqlite.Store) {
 		iam.Registry[string]{Strategy: iam.FederatedRegistry[string]{Provider: p, Store: store, Verifier: fakeProvider{}}},
 		iam.Authentication[string]{Strategy: iam.FederatedAuthentication[string]{Provider: p, Store: store, Verifier: fakeProvider{}}})
 	api := httpapi.API{
+		ProfileQuery:        iam.ProfileQuery{Reader: reader},
+		UpdateProfile:       iam.ChangeDisplayName{Writer: store},
 		LocalRegistry:       iam.Registry[iam.LocalInput]{Strategy: iam.LocalRegistry{Store: store}},
 		LocalAuthentication: iam.Authentication[iam.LocalInput]{Strategy: iam.LocalAuthentication{Store: store}},
 		Confirmation:        iam.EmailConfirmation{Store: store, Sender: sender, Link: *link},
@@ -70,7 +83,7 @@ func setup(t *testing.T) (http.Handler, *mailbox, *sqlite.Store) {
 		Verifier:            accessjwt.Verifier{KeySet: keys, Issuer: "https://auth.example.test", Audience: "test"},
 		JWKS:                keys.JWKS, SecureCookies: true,
 	}
-	return api.Handler(), sender, store
+	return api.Handler(), sender, projector
 }
 
 func request(t *testing.T, handler http.Handler, method, endpoint string, body any, headers map[string]string, status int) *httptest.ResponseRecorder {
@@ -176,5 +189,60 @@ func TestProviderIdentityAndBrowserFlow(t *testing.T) {
 		map[string]string{"Authorization": "Bearer " + signed["access_token"]}, http.StatusOK))
 	if claims["sub"] != federated.UserID {
 		t.Fatalf("provider sign-in returned the wrong subject: %+v", claims)
+	}
+}
+
+func TestProtectedProfileReadAndConditionalWrite(t *testing.T) {
+	handler, _, projector := setup(t)
+	endpoint := "/v1/users/me"
+	body := map[string]string{"display_name": "Lucas"}
+	request(t, handler, "GET", endpoint, nil, nil, http.StatusUnauthorized)
+	request(t, handler, "PATCH", endpoint, body, nil, http.StatusUnauthorized)
+
+	w := request(t, handler, "GET", "/v1/iam/google/register/start", nil, nil, http.StatusSeeOther)
+	state := func(w *httptest.ResponseRecorder) string {
+		t.Helper()
+		location, err := url.Parse(w.Header().Get("Location"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return location.Query().Get("state")
+	}
+	callback := "/v1/iam/google/callback?code=profile-owner&state="
+	cookie := w.Result().Cookies()[0]
+	identity := decode[iam.Identity](t, request(t, handler, "GET", callback+state(w), nil,
+		map[string]string{"Cookie": cookie.Name + "=" + cookie.Value}, http.StatusOK))
+	w = request(t, handler, "GET", "/v1/iam/google/authenticate/start", nil, nil, http.StatusSeeOther)
+	cookie = w.Result().Cookies()[0]
+	signed := decode[map[string]string](t, request(t, handler, "GET", callback+state(w), nil,
+		map[string]string{"Cookie": cookie.Name + "=" + cookie.Value}, http.StatusOK))
+	headers := map[string]string{"Authorization": "Bearer " + signed["access_token"]}
+
+	request(t, handler, "GET", endpoint, nil, headers, http.StatusNotFound)
+	if err := projector.Sync(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	w = request(t, handler, "GET", endpoint, nil, headers, http.StatusOK)
+	profile := decode[iam.Profile](t, w)
+	if profile.UserID != identity.UserID || profile.DisplayName != "" {
+		t.Fatalf("unexpected initial profile: %+v", profile)
+	}
+	request(t, handler, "PATCH", endpoint, body, headers, http.StatusPreconditionRequired)
+	headers["If-Match"] = w.Header().Get("ETag")
+	modified := decode[iam.Profile](t, request(t, handler, "PATCH", endpoint, body, headers, http.StatusOK))
+	if modified.DisplayName != "Lucas" || modified.Version != profile.Version+1 {
+		t.Fatalf("unexpected updated profile: %+v", modified)
+	}
+	request(t, handler, "PATCH", endpoint, map[string]string{"display_name": "Other"}, headers, http.StatusPreconditionFailed)
+	stale := decode[iam.Profile](t, request(t, handler, "GET", endpoint, nil, headers, http.StatusOK))
+	if stale.Version != profile.Version {
+		t.Fatalf("expected the read version before projection sync, got %d", stale.Version)
+	}
+	if err := projector.Sync(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	latest := decode[iam.Profile](t, request(t, handler, "GET", endpoint, nil, headers, http.StatusOK))
+	if latest.Version != modified.Version || latest.DisplayName != "Lucas" {
+		t.Fatalf("the read projection did not catch up: %+v", latest)
 	}
 }

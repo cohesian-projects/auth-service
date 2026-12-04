@@ -32,11 +32,42 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	if config.mode == "reader" {
+		return runReader(ctx, config)
+	}
+	return runPrimary(ctx, config)
+}
+
+func runPrimary(ctx context.Context, config config) error {
 	db, err := sqlite.Open(ctx, config.database)
 	if err != nil {
 		return err
 	}
 	defer db.Close()
+
+	projector, err := db.OpenProfileProjector(ctx, config.profileDatabase)
+	if err != nil {
+		return err
+	}
+	defer projector.Close()
+	if err := projector.Sync(ctx); err != nil {
+		return err
+	}
+	profiles, err := sqlite.OpenProfileReader(ctx, config.profileDatabase)
+	if err != nil {
+		return err
+	}
+	defer profiles.Close()
+	projectionContext, stopProjection := context.WithCancel(ctx)
+	projectionDone := make(chan struct{})
+	go func() {
+		defer close(projectionDone)
+		projector.Run(projectionContext)
+	}()
+	defer func() {
+		stopProjection()
+		<-projectionDone
+	}()
 
 	providers, err := configureProviders(config.origin, db)
 	if err != nil {
@@ -45,6 +76,8 @@ func run() error {
 	confirmURL := config.origin
 	confirmURL.Path = "/v1/iam/email/confirm"
 	api := httpapi.API{
+		ProfileQuery:        iam.ProfileQuery{Reader: profiles},
+		UpdateProfile:       iam.ChangeDisplayName{Writer: db},
 		LocalRegistry:       iam.Registry[iam.LocalInput]{Strategy: iam.LocalRegistry{Store: db}},
 		LocalAuthentication: iam.Authentication[iam.LocalInput]{Strategy: iam.LocalAuthentication{Store: db}},
 		Confirmation:        iam.EmailConfirmation{Store: db, Sender: config.sender, Link: confirmURL},
@@ -55,8 +88,26 @@ func run() error {
 		JWKS:                config.keys.JWKS,
 		SecureCookies:       config.origin.Scheme == "https",
 	}
+	return serve(ctx, config.address, api.Handler())
+}
+
+func runReader(ctx context.Context, config config) error {
+	profiles, err := sqlite.OpenProfileReader(ctx, config.profileDatabase)
+	if err != nil {
+		return err
+	}
+	defer profiles.Close()
+	verifier, err := accessjwt.NewRemoteVerifier(config.origin.String(), config.audience)
+	if err != nil {
+		return err
+	}
+	api := httpapi.API{ProfileQuery: iam.ProfileQuery{Reader: profiles}, Verifier: verifier}
+	return serve(ctx, config.address, api.ReadHandler())
+}
+
+func serve(ctx context.Context, address string, handler http.Handler) error {
 	server := &http.Server{
-		Addr: config.address, Handler: api.Handler(), ReadHeaderTimeout: 5 * time.Second,
+		Addr: address, Handler: handler, ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout: 10 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: 60 * time.Second,
 		MaxHeaderBytes: 16 << 10,
 	}

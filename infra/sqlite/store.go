@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"net/url"
 	"os"
-	"path/filepath"
 	"time"
 
 	"github.com/cohesian-projects/auth-service/module/iam"
@@ -19,16 +18,28 @@ import (
 //go:embed schema.sql
 var schema string
 
-type Store struct{ db *sql.DB }
+type Store struct {
+	db       *sql.DB
+	filename string
+}
 
 func Open(ctx context.Context, filename string) (*Store, error) {
-	if filename == "" {
-		return nil, errors.New("database filename is required")
-	}
-	path, err := filepath.Abs(filename)
+	path, err := databasePath(filename)
 	if err != nil {
 		return nil, err
 	}
+	db, err := openWritable(path)
+	if err != nil {
+		return nil, err
+	}
+	if err := migrate(ctx, db); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("initialize database: %w", err)
+	}
+	return &Store{db: db, filename: path}, nil
+}
+
+func openWritable(path string) (*sql.DB, error) {
 	file, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0600)
 	if err != nil {
 		return nil, fmt.Errorf("open database file: %w", err)
@@ -42,11 +53,7 @@ func Open(ctx context.Context, filename string) (*Store, error) {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
-	if _, err := db.ExecContext(ctx, schema); err != nil {
-		db.Close()
-		return nil, fmt.Errorf("initialize database: %w", err)
-	}
-	return &Store{db: db}, nil
+	return db, nil
 }
 
 func (s *Store) Close() error { return s.db.Close() }
@@ -167,7 +174,7 @@ func (s *Store) ConfirmEmail(ctx context.Context, code iam.ConfirmationCode, now
 	if count != 1 {
 		return iam.ErrInvalidConfirmation
 	}
-	if _, err := tx.ExecContext(ctx, "UPDATE users SET email_confirmed_at = ? WHERE id = ?", now.Unix(), code.UserID); err != nil {
+	if _, err := tx.ExecContext(ctx, "UPDATE users SET email_confirmed_at = ?, version = version + 1 WHERE id = ?", now.Unix(), code.UserID); err != nil {
 		return err
 	}
 	return tx.Commit()

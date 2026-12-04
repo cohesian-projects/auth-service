@@ -20,14 +20,16 @@ import (
 )
 
 type config struct {
-	origin     url.URL
-	address    string
-	database   string
-	privateKey *rsa.PrivateKey
-	keys       accessjwt.KeySet
-	audience   string
-	ttl        time.Duration
-	sender     iam.ConfirmationSender
+	mode            string
+	profileDatabase string
+	origin          url.URL
+	address         string
+	database        string
+	privateKey      *rsa.PrivateKey
+	keys            accessjwt.KeySet
+	audience        string
+	ttl             time.Duration
+	sender          iam.ConfirmationSender
 }
 
 func loadConfig() (config, error) {
@@ -35,7 +37,12 @@ func loadConfig() (config, error) {
 	var err error
 	dev := os.Getenv("AUTH_DEV_MODE") == "true"
 	c.address = env("AUTH_ADDR", "127.0.0.1:8080")
+	c.mode = env("AUTH_MODE", "primary")
+	if c.mode != "primary" && c.mode != "reader" {
+		return c, errors.New("AUTH_MODE must be primary or reader")
+	}
 	c.database = env("AUTH_DB_PATH", "auth.db")
+	c.profileDatabase = env("AUTH_PROFILE_DB_PATH", "auth-profiles.db")
 	origin := os.Getenv("AUTH_PUBLIC_URL")
 	if dev && origin == "" {
 		origin = "http://127.0.0.1:8080"
@@ -50,6 +57,9 @@ func loadConfig() (config, error) {
 	}
 	if c.audience == "" {
 		return c, errors.New("AUTH_TOKEN_AUDIENCE is required")
+	}
+	if c.mode == "reader" {
+		return c, nil
 	}
 	c.ttl, err = time.ParseDuration(env("AUTH_TOKEN_TTL", "15m"))
 	if err != nil || c.ttl < time.Second || c.ttl > time.Hour {
