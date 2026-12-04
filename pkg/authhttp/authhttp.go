@@ -8,11 +8,17 @@ import (
 	"net/http"
 	"strings"
 
-	accessjwt "github.com/cohesian-projects/auth-service/infra/jwt"
-	"github.com/cohesian-projects/auth-service/module/token"
+	accessjwt "github.com/cohesian-projects/auth-service/infrastructure/jwt"
+	"github.com/cohesian-projects/auth-service/internal/logic/auth/token"
 )
 
 type claimsKey struct{}
+
+// TokenClaims is the result of verifying an access token.
+type TokenClaims = token.Claims
+
+// Verifier verifies credentials independently of their HTTP transport.
+type Verifier = token.Verifier
 
 // New builds a middleware that fetches public keys from the configured issuer.
 func New(issuer, audience string) (func(http.Handler) http.Handler, error) {
@@ -24,7 +30,7 @@ func New(issuer, audience string) (func(http.Handler) http.Handler, error) {
 }
 
 // Require protects a handler and makes verified claims available on the request context.
-func Require(verifier token.Verifier) func(http.Handler) http.Handler {
+func Require(verifier Verifier) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			authorization := r.Header.Values("Authorization")
@@ -47,7 +53,7 @@ func Require(verifier token.Verifier) func(http.Handler) http.Handler {
 	}
 }
 
-func Claims(ctx context.Context) (token.Claims, bool) {
+func Claims(ctx context.Context) (TokenClaims, bool) {
 	claims, ok := ctx.Value(claimsKey{}).(token.Claims)
 	return claims, ok
 }

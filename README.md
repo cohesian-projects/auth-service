@@ -4,11 +4,11 @@ A Go service for registration, authentication, email confirmation, and JWTs. It 
 
 ## Design
 
-- `module/iam` defines `IAM[T]` with `Execute(context.Context, *T) (Identity, error)`. Registration creates or resolves a user ID. Authentication proves an existing identity and returns its user ID. Local credentials and Google, Apple, and Facebook each provide typed strategies.
-- `module/token` defines separate issuer and verifier interfaces. The HTTP layer composes successful authentication with token issuance. JWTs use RS256, include a `kid`, and validate the issuer, audience, and expiry. The `sub` claim contains the local user ID. Tokens have no provider claims, email address, or roles.
-- `infra/sqlite` stores users, optional local credentials, registered providers, provider identities, and expiring challenges. Passwords use Argon2id with unique salts. Provider identities use the pair `(provider, subject)` even when two providers report the same email. A verified provider email can populate the user record without enabling local password sign-in. Local password sign-in requires `email_confirmed_at`.
-- `infra/httpapi` maps the IAM error codes from `typy/errlay` to HTTP statuses and public error names. Protected handlers use `pkg/authhttp` to verify bearer tokens and pass verified claims through the request context.
-- User profile queries use a separate SQLite projection. Profile commands update the primary database. IAM credential checks, provider mappings, and confirmation codes use the primary so authentication sees the committed identity state.
+- `internal/logic/auth/iam` defines `IAM[T]` with `Execute(context.Context, *T) (Identity, error)`. Registration creates or resolves a user ID. Authentication proves an existing identity and returns its user ID. Local credentials and Google, Apple, and Facebook each provide typed strategies.
+- `internal/logic/auth/token` defines separate issuer and verifier interfaces. The HTTP layer composes successful authentication with token issuance. JWTs use RS256, include a `kid`, and validate the issuer, audience, and expiry. The `sub` claim contains the local user ID. Tokens have no provider claims, email address, or roles.
+- `infrastructure/sqlite` stores users, optional local credentials, registered providers, provider identities, and expiring challenges. Passwords use Argon2id with unique salts. Provider identities use the pair `(provider, subject)` even when two providers report the same email. A verified provider email can populate the user record without enabling local password sign-in. Local password sign-in requires `email_confirmed_at`.
+- `internal/transport/httpapi` maps the IAM and Users error codes from `typy/errlay` to HTTP statuses and public error names. Protected handlers use `pkg/authhttp` to verify bearer tokens and pass verified claims through the request context.
+- `internal/logic/auth/users` separates profile queries from commands. `internal/infra` defines the storage ports for profile reads and compare-and-set. Reads use a separate SQLite projection. Commands update the primary database. IAM credential checks, provider mappings, and confirmation codes use the primary so authentication sees the committed identity state.
 
 ## Run locally
 

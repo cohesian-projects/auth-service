@@ -2,21 +2,22 @@ package main
 
 import (
 	"errors"
+	"github.com/cohesian-projects/auth-service/internal/infra"
 	"net"
 	"net/url"
 	"os"
 	"regexp"
 	"strings"
 
-	"github.com/cohesian-projects/auth-service/infra/httpapi"
-	"github.com/cohesian-projects/auth-service/infra/oauth"
-	"github.com/cohesian-projects/auth-service/module/iam"
+	"github.com/cohesian-projects/auth-service/infrastructure/oauth"
+	"github.com/cohesian-projects/auth-service/internal/logic/auth/iam"
+	"github.com/cohesian-projects/auth-service/internal/transport/httpapi"
 	"github.com/golang-jwt/jwt/v5"
 )
 
-func configureProviders(origin url.URL, store iam.ProviderStore) (map[iam.Provider]httpapi.Provider, error) {
-	providers := make(map[iam.Provider]httpapi.Provider)
-	callback := func(provider iam.Provider) string {
+func configureProviders(origin url.URL, store infra.ProviderStore) (map[infra.Provider]httpapi.Provider, error) {
+	providers := make(map[infra.Provider]httpapi.Provider)
+	callback := func(provider infra.Provider) string {
 		address := origin
 		address.Path = "/v1/iam/" + string(provider) + "/callback"
 		return address.String()
@@ -26,9 +27,9 @@ func configureProviders(origin url.URL, store iam.ProviderStore) (map[iam.Provid
 		if googleID == "" || googleSecret == "" {
 			return nil, errors.New("configure both GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET")
 		}
-		google := oauth.NewGoogle(googleID, googleSecret, callback(iam.Google))
-		providers[iam.Google] = provider(iam.Google, store, google, google.AuthorizationURL, false,
-			func(flow oauth.Flow, code string) *oauth.GoogleInput {
+		google := oauth.NewGoogle(googleID, googleSecret, callback(infra.Google))
+		providers[infra.Google] = provider(infra.Google, store, google, google.AuthorizationURL, false,
+			func(flow infra.Flow, code string) *oauth.GoogleInput {
 				return &oauth.GoogleInput{Code: code, Nonce: flow.Nonce, PKCE: flow.PKCE}
 			})
 	}
@@ -51,9 +52,9 @@ func configureProviders(origin url.URL, store iam.ProviderStore) (map[iam.Provid
 		if err != nil || key.Curve.Params().BitSize != 256 {
 			return nil, errors.New("APPLE_KEY_FILE must contain an ECDSA P-256 private key")
 		}
-		apple := oauth.NewApple(appleID, callback(iam.Apple), teamID, appleKeyID, key)
-		providers[iam.Apple] = provider(iam.Apple, store, apple, apple.AuthorizationURL, true,
-			func(flow oauth.Flow, code string) *oauth.AppleInput {
+		apple := oauth.NewApple(appleID, callback(infra.Apple), teamID, appleKeyID, key)
+		providers[infra.Apple] = provider(infra.Apple, store, apple, apple.AuthorizationURL, true,
+			func(flow infra.Flow, code string) *oauth.AppleInput {
 				return &oauth.AppleInput{Code: code, Nonce: flow.Nonce}
 			})
 	}
@@ -64,16 +65,16 @@ func configureProviders(origin url.URL, store iam.ProviderStore) (map[iam.Provid
 		if facebookID == "" || facebookSecret == "" || !validVersion {
 			return nil, errors.New("configure FACEBOOK_APP_ID, FACEBOOK_APP_SECRET and FACEBOOK_GRAPH_VERSION (e.g. v27.0)")
 		}
-		facebook := oauth.NewFacebook(facebookID, facebookSecret, callback(iam.Facebook), version)
-		providers[iam.Facebook] = provider(iam.Facebook, store, facebook, facebook.AuthorizationURL, false,
-			func(_ oauth.Flow, code string) *oauth.FacebookInput { return &oauth.FacebookInput{Code: code} })
+		facebook := oauth.NewFacebook(facebookID, facebookSecret, callback(infra.Facebook), version)
+		providers[infra.Facebook] = provider(infra.Facebook, store, facebook, facebook.AuthorizationURL, false,
+			func(_ infra.Flow, code string) *oauth.FacebookInput { return &oauth.FacebookInput{Code: code} })
 	}
 	return providers, nil
 }
 
-func provider[T any](name iam.Provider, store iam.ProviderStore, verifier iam.ProviderVerifier[T],
-	authURL func(oauth.Flow, string) string, formPost bool, input func(oauth.Flow, string) *T) httpapi.Provider {
-	source := iam.ServiceProvider{Name: name}
+func provider[T any](name infra.Provider, store infra.ProviderStore, verifier iam.ProviderVerifier[T],
+	authURL func(infra.Flow, string) string, formPost bool, input func(infra.Flow, string) *T) httpapi.Provider {
+	source := infra.ServiceProvider{Name: name}
 	registry := iam.Registry[T]{Strategy: iam.FederatedRegistry[T]{Provider: source, Store: store, Verifier: verifier}}
 	authentication := iam.Authentication[T]{Strategy: iam.FederatedAuthentication[T]{Provider: source, Store: store, Verifier: verifier}}
 	return httpapi.NewProvider(formPost, authURL, input, registry, authentication)

@@ -13,9 +13,9 @@ import (
 	"strings"
 	"time"
 
-	accessjwt "github.com/cohesian-projects/auth-service/infra/jwt"
-	"github.com/cohesian-projects/auth-service/infra/mail"
-	"github.com/cohesian-projects/auth-service/module/iam"
+	accessjwt "github.com/cohesian-projects/auth-service/infrastructure/jwt"
+	"github.com/cohesian-projects/auth-service/infrastructure/mail"
+	"github.com/cohesian-projects/auth-service/internal/logic/auth/iam"
 	"github.com/golang-jwt/jwt/v5"
 )
 

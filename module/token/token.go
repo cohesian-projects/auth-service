@@ -1,29 +1,14 @@
-// Package token issues and verifies service access tokens independently of IAM.
+// Package token preserves the original token contract import path.
+// New HTTP consumers can use pkg/authhttp directly.
 package token
 
-import (
-	"context"
-	"errors"
-	"time"
-)
+import "github.com/cohesian-projects/auth-service/internal/logic/auth/token"
+
+type Claims = token.Claims
+type Issuer = token.Issuer
+type Verifier = token.Verifier
 
 var (
-	ErrInvalid         = errors.New("invalid access token")
-	ErrKeysUnavailable = errors.New("verification keys unavailable")
+	ErrInvalid         = token.ErrInvalid
+	ErrKeysUnavailable = token.ErrKeysUnavailable
 )
-
-type Claims struct {
-	Subject   string
-	Issuer    string
-	Audience  string
-	IssuedAt  time.Time
-	ExpiresAt time.Time
-}
-
-type Issuer interface {
-	Execute(context.Context, Claims) (string, error)
-}
-
-type Verifier interface {
-	Execute(context.Context, string) (Claims, error)
-}

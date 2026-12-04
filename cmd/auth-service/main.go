@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/cohesian-projects/auth-service/internal/logic/auth/users"
 	"log/slog"
 	"net/http"
 	"os"
@@ -11,11 +12,10 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/cohesian-projects/auth-service/infra/httpapi"
-	accessjwt "github.com/cohesian-projects/auth-service/infra/jwt"
-	"github.com/cohesian-projects/auth-service/infra/oauth"
-	"github.com/cohesian-projects/auth-service/infra/sqlite"
-	"github.com/cohesian-projects/auth-service/module/iam"
+	accessjwt "github.com/cohesian-projects/auth-service/infrastructure/jwt"
+	"github.com/cohesian-projects/auth-service/infrastructure/sqlite"
+	"github.com/cohesian-projects/auth-service/internal/logic/auth/iam"
+	"github.com/cohesian-projects/auth-service/internal/transport/httpapi"
 )
 
 func main() {
@@ -76,12 +76,12 @@ func runPrimary(ctx context.Context, config config) error {
 	confirmURL := config.origin
 	confirmURL.Path = "/v1/iam/email/confirm"
 	api := httpapi.API{
-		ProfileQuery:        iam.ProfileQuery{Reader: profiles},
-		UpdateProfile:       iam.ChangeDisplayName{Writer: db},
+		ProfileQuery:        users.ProfileQuery{Reader: profiles},
+		UpdateProfile:       users.ChangeDisplayName{Writer: db},
 		LocalRegistry:       iam.Registry[iam.LocalInput]{Strategy: iam.LocalRegistry{Store: db}},
 		LocalAuthentication: iam.Authentication[iam.LocalInput]{Strategy: iam.LocalAuthentication{Store: db}},
 		Confirmation:        iam.EmailConfirmation{Store: db, Sender: config.sender, Link: confirmURL},
-		Flows:               oauth.Flows{Store: db},
+		Flows:               iam.Flows{Store: db},
 		Providers:           providers,
 		Issuer:              accessjwt.Issuer{PrivateKey: config.privateKey, Issuer: config.origin.String(), Audience: config.audience, TTL: config.ttl},
 		Verifier:            accessjwt.Verifier{KeySet: config.keys, Issuer: config.origin.String(), Audience: config.audience},
@@ -101,7 +101,7 @@ func runReader(ctx context.Context, config config) error {
 	if err != nil {
 		return err
 	}
-	api := httpapi.API{ProfileQuery: iam.ProfileQuery{Reader: profiles}, Verifier: verifier}
+	api := httpapi.API{ProfileQuery: users.ProfileQuery{Reader: profiles}, Verifier: verifier}
 	return serve(ctx, config.address, api.ReadHandler())
 }
 
