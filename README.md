@@ -42,6 +42,15 @@ curl -sS http://127.0.0.1:8080/v1/iam/local/authenticate \
   -d '{"email":"lucas@example.com","password":"a long example passphrase"}'
 ```
 
+## HTTP requests and smoke tests
+
+Use [`io/request.sh`](io/README.md) to send a parameterized curl request. The [smoke flows](smoke-tests/README.md) compose those requests against isolated local instances.
+
+```sh
+./io/request.sh --help
+./smoke-tests/run.sh
+```
+
 ## Public HTTP endpoints
 
 | Method and path | Input | Success |
