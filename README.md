@@ -1,0 +1,90 @@
+# Auth Service
+
+A Go service for registration, authentication, email confirmation, and JWTs. It owns stable user IDs that any application can use.
+
+## Design
+
+- `module/iam` defines `IAM[T]` with `Execute(context.Context, *T) (Identity, error)`. Registration creates or resolves a user ID. Authentication proves an existing identity and returns its user ID. Local credentials and Google, Apple, and Facebook each provide typed strategies.
+- `module/token` defines separate issuer and verifier interfaces. The HTTP layer composes successful authentication with token issuance. JWTs use RS256, include a `kid`, and validate the issuer, audience, and expiry. The `sub` claim contains the local user ID. Tokens have no provider claims, email address, or roles.
+- `infra/sqlite` stores users, optional local credentials, registered providers, provider identities, and expiring challenges. Passwords use Argon2id with unique salts. Provider identities use the pair `(provider, subject)` even when two providers report the same email. A verified provider email can populate the user record without enabling local password sign-in. Local password sign-in requires `email_confirmed_at`.
+- `infra/httpapi` maps the IAM error codes from `typy/errlay` to HTTP statuses and public error names.
+
+## Run locally
+
+Requires Go 1.25 or later and OpenSSL.
+
+```sh
+umask 077
+openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out signing.pem
+AUTH_DEV_MODE=true AUTH_SIGNING_KEY_FILE=signing.pem go run ./cmd/auth-service
+```
+
+The development server binds to `127.0.0.1:8080` and creates `auth.db`. With no SMTP settings, it prints confirmation links to the terminal. Development mode requires loopback addresses.
+
+### Local account example
+
+```sh
+curl -sS http://127.0.0.1:8080/v1/iam/local/register \
+  -H 'Content-Type: application/json' \
+  -d '{"email":"lucas@example.com","password":"a long example passphrase"}'
+
+curl -sS http://127.0.0.1:8080/v1/iam/email/confirmation \
+  -H 'Content-Type: application/json' \
+  -d '{"email":"lucas@example.com"}'
+```
+
+Open the link printed by the server and select **Confirm email**. The link contains the user ID and a random code. The database stores the code digest. Confirming consumes the code and sets the confirmation timestamp in a single transaction. Links expire after 30 minutes. A new request after the one-minute cooldown replaces the previous code.
+
+```sh
+curl -sS http://127.0.0.1:8080/v1/iam/local/authenticate \
+  -H 'Content-Type: application/json' \
+  -d '{"email":"lucas@example.com","password":"a long example passphrase"}'
+```
+
+## HTTP endpoints
+
+| Method and path | Input | Success |
+| --- | --- | --- |
+| `POST /v1/iam/local/register` | JSON `email`, `password` (at least 15 characters) | `201` with `user_id` |
+| `POST /v1/iam/local/authenticate` | JSON `email`, `password` | `200` with `access_token` and `token_type` |
+| `POST /v1/iam/email/confirmation` | JSON `email` | `202` for a valid email input |
+| `GET /v1/iam/email/confirm` | Query `user_id`, `code` | Browser confirmation form |
+| `POST /v1/iam/email/confirm` | JSON or form `user_id`, `code` | `204` for JSON, `200` for the browser form |
+| `GET /v1/iam/{provider}/register/start` | Browser navigation | Redirect to provider |
+| `GET /v1/iam/{provider}/authenticate/start` | Browser navigation | Redirect to provider |
+| `GET /v1/iam/{provider}/callback` | Google or Facebook browser callback | `200` with `user_id` or access token, depending on operation |
+| `POST /v1/iam/apple/callback` | Apple browser form post | `200` with `user_id` or access token, depending on operation |
+| `GET /v1/token/verify` | `Authorization: Bearer <token>` | Verified claims |
+| `GET /.well-known/jwks.json` | Public | Active and retained RSA public keys |
+
+## Provider setup
+
+Configure the exact callback URL of each provider using `AUTH_PUBLIC_URL` as its origin. Start registration and authentication with separate browser navigations. Registration is idempotent for a verified provider subject. The authentication operation requires an existing mapping. Callbacks return JSON on the auth origin. Booking clients that need to consume that result in a separate browser origin need their own session handoff.
+
+| Provider | Environment variables |
+| --- | --- |
+| Google | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` |
+| Apple | `APPLE_CLIENT_ID` (Services ID), `APPLE_TEAM_ID`, `APPLE_KEY_ID`, `APPLE_KEY_FILE` (the Sign in with Apple `.p8` file). Apple requires an HTTPS hostname. |
+| Facebook | `FACEBOOK_APP_ID`, `FACEBOOK_APP_SECRET`, `FACEBOOK_GRAPH_VERSION` (a supported version such as `v27.0`) |
+
+OAuth flows expire after 10 minutes and bind callback state to the initiating browser. Google uses PKCE and a nonce. Apple uses a nonce and a signed client secret. Facebook inspects the exchanged token to confirm its app and user. Provider credentials stay on the server.
+
+## Service configuration
+
+| Variable | Purpose |
+| --- | --- |
+| `AUTH_PUBLIC_URL` | Public HTTPS origin and JWT issuer |
+| `AUTH_ADDR` | HTTP listener. Defaults to `127.0.0.1:8080` |
+| `AUTH_DB_PATH` | SQLite database path. Defaults to `auth.db` |
+| `AUTH_SIGNING_KEY_FILE` | Private RSA PEM of at least 2048 bits |
+| `AUTH_VERIFY_KEYS_DIR` | Optional directory of additional RSA public keys in `*.pem` files |
+| `AUTH_TOKEN_AUDIENCE` | Expected audience, for example `booking-api` |
+| `AUTH_TOKEN_TTL` | JWT lifetime. Defaults to `15m` |
+| `SMTP_ADDR`, `SMTP_FROM` | SMTP relay address and sender email. Delivery requires STARTTLS. |
+| `SMTP_USER`, `SMTP_PASSWORD` | Optional SMTP credentials, configured together |
+
+Run the HTTP listener behind an HTTPS reverse proxy outside development mode. Keep confirmation link queries and OAuth callback queries out of proxy logs. The service limits sensitive endpoints by peer IP, so a reverse proxy serving multiple users should also enforce per-client limits.
+
+To rotate keys, first publish the next public key through `AUTH_VERIFY_KEYS_DIR`. After the JWKS cache can refresh, switch the signing key and keep the previous public key in the directory until tokens it signed expire.
+
+Run `go test ./...` to verify local email confirmation, identity mapping, provider exchanges with mocked responses, and JWT verification.
